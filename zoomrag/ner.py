@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import string
 import unicodedata
@@ -28,6 +29,28 @@ Extraction Rules:
 7. For entities with different names/spellings in the text, standardize to the most formal or complete version
 Output Format:
 {"entities": [{"entity": "exact_text"}]}
+Passage: {text}"""
+
+NER_PROMPT_PT = """Você é um sistema profissional de Reconhecimento de Entidades Nomeadas (NER). Analise o texto, realize o Reconhecimento de Entidades Nomeadas, extraia as entidades principais e minimize a extração de termos irrelevantes. Siga rigorosamente as regras abaixo ao analisar e extrair entidades do texto de entrada. Não utilize blocos de código markdown na saída.
+Regras de Extração:
+1. Retorne apenas JSON estritamente formatado
+2. Extraia somente nomes próprios e entidades nomeadas, evitando termos genéricos ou comuns
+3. Realize a desambiguação de entidades:
+- Se múltiplas menções se referirem à mesma entidade do mundo real, reconheça que se tratam da mesma entidade e garanta que sejam representadas pelo mesmo nome padronizado
+- Se uma entidade tiver uma sigla ou abreviação amplamente utilizada, inclua tanto o nome completo quanto a sigla
+- Por exemplo, se o texto mencionar "Ministério da Educação" e "MEC", reconheça que ambos se referem à mesma entidade e extraia apenas "Ministério da Educação (MEC)"
+- Da mesma forma, se o texto contiver "Petrobras" e "Petróleo Brasileiro S.A.", reconheça que ambos se referem à mesma entidade e padronize como "Petróleo Brasileiro S.A."
+4. Trate nomes compostos adequadamente:
+- Considere nomes de entidades compostos com sentido único como uma só entidade (por exemplo, "Dom Pedro II (Imperador do Brasil)" deve ser tratado como uma única entidade)
+- Remova qualificadores não essenciais quando não contribuírem para a identidade da entidade (por exemplo, "Afonso I de Portugal" -> "Afonso I")
+5. Trate entidades aninhadas como uma única unidade (por exemplo, "Universidade Federal de Mato Grosso do Sul" contém "Mato Grosso do Sul", mas deve ser tratada como uma única organização)
+6. Não extraia:
+- Substantivos comuns que não sejam nomes próprios
+- Referências temporais genéricas (a menos que sejam períodos históricos nomeados específicos, como "Renascimento" ou "Idade Média")
+- Pronomes e outras expressões referenciais
+7. Para entidades com diferentes grafias ou variações no texto, padronize para a versão mais formal ou completa
+Formato de saída:
+{"entities": [{"entity": "texto_exato"}]}
 Passage: {text}"""
 
 
@@ -78,11 +101,11 @@ def run_ner(
     text: str,
     model: str,
     max_retries: int = 2,
+    prompt_template: str | None = None,
 ) -> list[str]:
-    """NER de um texto (Fig. 6): json_mode=True e temperatura 0; até
-    `max_retries` novas tentativas quando o JSON vier inválido (§2.2)."""
-    # o prompt tem JSON literal com chaves, então não pode passar por .format()
-    prompt = NER_PROMPT.replace("{text}", text)
+    if prompt_template is None:
+        prompt_template = NER_PROMPT_PT if os.getenv("ZOOMRAG_LANG") == "pt" else NER_PROMPT
+    prompt = prompt_template.replace("{text}", text)
     messages = [{"role": "user", "content": prompt}]
     for _ in range(max_retries + 1):
         raw = llm.complete(messages, model=model, temperature=0.0, json_mode=True)

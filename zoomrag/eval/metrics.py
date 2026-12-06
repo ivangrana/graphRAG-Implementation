@@ -1,17 +1,27 @@
 """Métricas de avaliação (§12): EM, F1 (normalização SQuAD), recall de evidência e RTPQ."""
 from __future__ import annotations
 
+import os
 import re
 import string
+import unicodedata
+from collections import Counter
 
 import numpy as np
 
+_EXTRA_PUNCT = "“”‘’–—«»…"
+_PUNCT_TABLE = str.maketrans("", "", string.punctuation + _EXTRA_PUNCT)
 
-def squad_normalize(text: str) -> str:
+
+def squad_normalize(text: str, lang: str | None = None) -> str:
     """Minúsculas; remover pontuação e artigos; colapsar espaços (§12)."""
-    text = text.lower()
-    text = text.translate(str.maketrans("", "", string.punctuation))
-    text = re.sub(r"\b(a|an|the)\b", " ", text)
+    effective_lang = lang if lang is not None else os.getenv("ZOOMRAG_LANG", "en")
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = text.translate(_PUNCT_TABLE)
+    if effective_lang == "pt":
+        text = re.sub(r"\b(o|a|os|as|um|uma|uns|umas)\b", " ", text)
+    else:
+        text = re.sub(r"\b(a|an|the)\b", " ", text)
     return " ".join(text.split())
 
 
@@ -24,11 +34,11 @@ def token_f1(prediction: str, ground_truth: str) -> float:
     gold = squad_normalize(ground_truth).split()
     if not pred or not gold:
         return float(pred == gold)
-    common = set(pred) & set(gold)
-    if not common:
+    num_same = sum((Counter(pred) & Counter(gold)).values())
+    if num_same == 0:
         return 0.0
-    precision = len(common) / len(pred)
-    recall = len(common) / len(gold)
+    precision = num_same / len(pred)
+    recall = num_same / len(gold)
     return 2 * precision * recall / (precision + recall)
 
 

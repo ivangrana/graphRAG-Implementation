@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -66,14 +68,36 @@ def _ner_documents(
     """NER de cada documento (Fig. 6) com pool limitado e cache em disco (§5.2)."""
     cache_dir = _ner_cache_dir(index_dir, cfg)
     cache_dir.mkdir(parents=True, exist_ok=True)
+    lang = os.getenv("ZOOMRAG_LANG", "")
 
     def one(doc: Document) -> list[str]:
-        key = hashlib.sha256(f"{cfg.ner_model}\x00{doc.text}".encode()).hexdigest()
+        raw_key = (
+            f"{cfg.ner_model}\x00{lang}\x00{doc.text}"
+            if lang
+            else f"{cfg.ner_model}\x00{doc.text}"
+        )
+        key = hashlib.sha256(raw_key.encode()).hexdigest()
         path = cache_dir / f"{key}.json"
         if path.exists():
-            return json.loads(path.read_text())
+            try:
+                content = path.read_text(encoding="utf-8")
+                if content:
+                    return json.loads(content)
+            except (json.JSONDecodeError, OSError):
+                pass
+
         ents = run_ner(llm, doc.text, cfg.ner_model)
-        path.write_text(json.dumps(ents, ensure_ascii=False))
+
+        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                json.dump(ents, tmp_file, ensure_ascii=False)
+            os.replace(tmp_name, path)
+        except BaseException:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
         return ents
 
     with ThreadPoolExecutor(max_workers=cfg.llm_max_concurrency) as pool:
@@ -253,25 +277,26 @@ def _persist(index: ZoomRAGIndex) -> None:
     np.save(out / "doc_emb.npy", index.doc_emb)
     np.save(out / "chunk_emb.npy", index.chunk_emb)
     (out / "entity_vocab.json").write_text(
-        json.dumps(index.entity_vocab, ensure_ascii=False, indent=2)
+        json.dumps(index.entity_vocab, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     (out / "entity_surfaces.json").write_text(
-        json.dumps({str(k): v for k, v in index.entity_surfaces.items()}, ensure_ascii=False)
+        json.dumps({str(k): v for k, v in index.entity_surfaces.items()}, ensure_ascii=False),
+        encoding="utf-8",
     )
-    with (out / "docs.jsonl").open("w") as f:
+    with (out / "docs.jsonl").open("w", encoding="utf-8") as f:
         for d in index.docs:
             f.write(json.dumps({"id": d.id, "title": d.title, "text": d.text}, ensure_ascii=False) + "\n")
-    with (out / "chunks.jsonl").open("w") as f:
+    with (out / "chunks.jsonl").open("w", encoding="utf-8") as f:
         for c in index.chunks:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    (out / "config.json").write_text(json.dumps(index.cfg.to_dict(), indent=2))
+    (out / "config.json").write_text(json.dumps(index.cfg.to_dict(), indent=2), encoding="utf-8")
 
 
 def load_index(index_dir: Path, cfg: ZoomRAGConfig | None = None) -> ZoomRAGIndex:
     """Carga do índice; recusa índice gerado com outro modelo de embedding e
     avisa quando o modelo de NER difere do usado no índice (§2.1, §2.2)."""
     index_dir = Path(index_dir)
-    saved = ZoomRAGConfig.from_dict(json.loads((index_dir / "config.json").read_text()))
+    saved = ZoomRAGConfig.from_dict(json.loads((index_dir / "config.json").read_text(encoding="utf-8")))
     if cfg is not None and cfg.embed_model != saved.embed_model:
         raise ValueError(
             f"índice foi gerado com embed_model={saved.embed_model!r}; "
@@ -284,18 +309,18 @@ def load_index(index_dir: Path, cfg: ZoomRAGConfig | None = None) -> ZoomRAGInde
         )
     effective = cfg if cfg is not None else saved
 
-    entity_vocab = json.loads((index_dir / "entity_vocab.json").read_text())
+    entity_vocab = json.loads((index_dir / "entity_vocab.json").read_text(encoding="utf-8"))
     entity_vocab = {k: int(v) for k, v in entity_vocab.items()}
-    surfaces_raw = json.loads((index_dir / "entity_surfaces.json").read_text())
+    surfaces_raw = json.loads((index_dir / "entity_surfaces.json").read_text(encoding="utf-8"))
     entity_surfaces = {int(k): v for k, v in surfaces_raw.items()}
     docs = [
         Document(**json.loads(line))
-        for line in (index_dir / "docs.jsonl").read_text().splitlines()
+        for line in (index_dir / "docs.jsonl").read_text(encoding="utf-8").splitlines()
         if line
     ]
     chunks = [
         json.loads(line)
-        for line in (index_dir / "chunks.jsonl").read_text().splitlines()
+        for line in (index_dir / "chunks.jsonl").read_text(encoding="utf-8").splitlines()
         if line
     ]
     M = sp.load_npz(index_dir / "M.npz").tocsr()
@@ -350,6 +375,7 @@ def add_documents(
 
     # A_dd: linhas dos docs novos (esparsificadas sobre todos os docs) ...
     A_dd_new_rows = sp.csr_matrix((len(docs), n))
+    A_dd_old_newcols = sp.csr_matrix((n_old, len(docs)))
     if cfg.use_doc_doc_links:
         block = np.exp(new_emb @ index.doc_emb.T)
         block_full = np.hstack([block, np.exp(new_emb @ new_emb.T)])
@@ -361,7 +387,6 @@ def add_documents(
 
         # ... e colunas dos docs novos nas linhas antigas [DECISÃO]: limiar
         # média + 3σ calculado sobre as novas entradas de cada linha antiga.
-        A_dd_old_newcols = sp.csr_matrix((n_old, len(docs)))
         old_block = np.exp(index.doc_emb @ new_emb.T)
         old_block = sparsify_rows(old_block, cfg.sparsify_std_mult)
         r_idx, c_idx = np.nonzero(old_block)

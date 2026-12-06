@@ -1,6 +1,8 @@
 """Geração de resposta CoT com o prompt da Fig. 7 (§11.2, §9)."""
 from __future__ import annotations
 
+import os
+
 from .llm import LLMClient
 
 SYSTEM_PROMPT = """You are an advanced reading comprehension assistant.
@@ -24,6 +26,27 @@ USER_TEMPLATE = """Context: {context}
 Question: {question}
 Thought:"""
 
+SYSTEM_PROMPT_PT = """Você é um assistente avançado de compreensão de leitura.
+Ao responder, siga esta estrutura exata:
+1. Comece com "Thought:"
+   - Nesta seção, você deve realizar o raciocínio e a análise completos em português.
+   - Explique como o contexto leva à resposta.
+   - Esta parte pode ser longa ou curta, mas deve refletir seu raciocínio.
+2. Em seguida, escreva "Answer:"
+   - Esta seção DEVE seguir regras estritas:
+     • Use APENAS o contexto fornecido.
+     • SEM palavras extras, SEM explicações, SEM prefixos além de "Answer:".
+     • Se a pergunta pedir um nome/data/lugar → retorne apenas o item exato extraído do contexto.
+     • Se for uma pergunta de sim/não → retorne "sim" ou "não".
+     • Se for uma comparação → retorne apenas a entidade correta.
+   - A resposta final após "Answer:" deve ser em português, concisa e minimalista.
+A seção "Thought:" é para o raciocínio.
+A seção "Answer:" deve ser concisa e precisa."""
+
+USER_TEMPLATE_PT = """Contexto: {context}
+Pergunta: {question}
+Thought:"""
+
 
 def build_context(chunk_texts: list[str], doc_titles: list[str]) -> str:
     """Contexto: cada chunk formatado com o título do documento, unido por
@@ -44,10 +67,16 @@ def generate_answer(
     query: str,
     context: str,
     model: str,
+    system_prompt: str | None = None,
+    user_template: str | None = None,
 ) -> str:
+    if system_prompt is None:
+        system_prompt = SYSTEM_PROMPT_PT if os.getenv("ZOOMRAG_LANG") == "pt" else SYSTEM_PROMPT
+    if user_template is None:
+        user_template = USER_TEMPLATE_PT if os.getenv("ZOOMRAG_LANG") == "pt" else USER_TEMPLATE
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": USER_TEMPLATE.format(context=context, question=query)},
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_template.format(context=context, question=query)},
     ]
     raw = llm.complete(messages, model=model, temperature=0.0)
     return parse_answer(raw)
