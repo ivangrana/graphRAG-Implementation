@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import time
-import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,7 +72,9 @@ class ZoomRAG:
 
     # ------------------------------------------------------------------ online
 
-    def _query_state(self, queries: list[str]) -> tuple[sp.csr_matrix, list[list[int]]]:
+    def _query_state(
+        self, queries: list[str]
+    ) -> tuple[sp.csr_matrix, list[list[int]], dict[str, float]]:
         """Pré-processamento das consultas (§6): NER paralelo, embeddings do
         lote e vetores de ligações H (k×(n+m))."""
         cfg = self.cfg
@@ -112,7 +113,7 @@ class ZoomRAG:
                     H[i, n + eid] = 1.0
             query_entities.append(ents)
         timings["links_s"] = time.perf_counter() - t0
-        return H.tocsr(), query_entities
+        return H.tocsr(), query_entities, timings
 
     # ---------------------------------------------------------------- retrieve
 
@@ -124,7 +125,8 @@ class ZoomRAG:
         if not queries:
             return []
         cfg = self.cfg
-        H, _ = self._query_state(queries)
+        H, _, state_timings = self._query_state(queries)
+        n_q = len(queries)
 
         t0 = time.perf_counter()
         _, R = doczoom_batch(self.index.M, self.index.colsum_M, H, cfg.alpha, cfg.num_iters)
@@ -151,7 +153,10 @@ class ZoomRAG:
                 out = [(idx, 0.0) for idx in chunk_global]
             walk_local_s = time.perf_counter() - t0
             timings = {
-                "global_walk_s": walk_s / len(queries),
+                "ner_s": state_timings["ner_s"] / n_q,
+                "embed_s": state_timings["embed_s"] / n_q,
+                "links_s": state_timings["links_s"] / n_q,
+                "global_walk_s": walk_s / n_q,
                 "local_graph_s": t_gather,
                 "local_walk_s": walk_local_s,
             }
