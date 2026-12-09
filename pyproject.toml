@@ -13,9 +13,10 @@ dependencies = [
 
 [project.optional-dependencies]
 gpu = ["torch>=2.2"]
+ui = ["streamlit>=1.45"]
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "streamlit>=1.45"]
 
 [build-system]
 requires = ["hatchling"]

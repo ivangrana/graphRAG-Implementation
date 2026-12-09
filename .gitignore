@@ -8,3 +8,4 @@ index/
 *.egg-info/
 data/
 index_faquad/
+.streamlit/secrets.toml

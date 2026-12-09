@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import scipy.sparse as sp
 
-from .chunking import split_sentences
+from .chunking import chunk_language, split_sentences
 from .config import ZoomRAGConfig
 from .embed import Embedder
 from .graph_utils import rescale_nonzero_mean, sparsify_rows
@@ -289,7 +289,8 @@ def _persist(index: ZoomRAGIndex) -> None:
     with (out / "chunks.jsonl").open("w", encoding="utf-8") as f:
         for c in index.chunks:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    (out / "config.json").write_text(json.dumps(index.cfg.to_dict(), indent=2), encoding="utf-8")
+    config = {**index.cfg.to_dict(), "chunk_lang": chunk_language()}
+    (out / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def load_index(index_dir: Path, cfg: ZoomRAGConfig | None = None) -> ZoomRAGIndex:

@@ -62,7 +62,16 @@ def parse_answer(raw: str) -> str:
     return raw[idx + len("Answer:") :].strip()
 
 
-def generate_answer(
+def split_cot(raw: str) -> tuple[str, str]:
+    """Devolve (thought, answer) a partir da saída Thought:/Answer: (§13.2 da spec da UI)."""
+    idx = raw.rfind("Answer:")
+    if idx == -1:
+        return raw.strip(), raw.strip()
+    thought = raw[:idx].removeprefix("Thought:").strip()
+    return thought, raw[idx + len("Answer:") :].strip()
+
+
+def generate_answer_raw(
     llm: LLMClient,
     query: str,
     context: str,
@@ -70,6 +79,7 @@ def generate_answer(
     system_prompt: str | None = None,
     user_template: str | None = None,
 ) -> str:
+    """Saída integral do modelo (Thought: + Answer:), sem descartar o raciocínio."""
     if system_prompt is None:
         system_prompt = SYSTEM_PROMPT_PT if os.getenv("ZOOMRAG_LANG") == "pt" else SYSTEM_PROMPT
     if user_template is None:
@@ -78,5 +88,16 @@ def generate_answer(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_template.format(context=context, question=query)},
     ]
-    raw = llm.complete(messages, model=model, temperature=0.0)
+    return llm.complete(messages, model=model, temperature=0.0)
+
+
+def generate_answer(
+    llm: LLMClient,
+    query: str,
+    context: str,
+    model: str,
+    system_prompt: str | None = None,
+    user_template: str | None = None,
+) -> str:
+    raw = generate_answer_raw(llm, query, context, model, system_prompt, user_template)
     return parse_answer(raw)

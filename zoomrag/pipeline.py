@@ -13,7 +13,7 @@ from .chunkzoom import build_local_graph, chunkzoom_solve, select_chunks
 from .config import ZoomRAGConfig
 from .doczoom import doczoom_batch, top_docs
 from .embed import Embedder
-from .generate import build_context, generate_answer
+from .generate import build_context, generate_answer_raw, parse_answer
 from .graph_utils import rescale_nonzero_mean, sparsify_rows
 from .index import Document, ZoomRAGIndex, build_index, load_index
 from .llm import LLMClient
@@ -33,6 +33,7 @@ class Answer:
     query: str
     answer: str
     retrieval: RetrievalResult
+    raw: str = ""
 
 
 class ZoomRAG:
@@ -72,11 +73,10 @@ class ZoomRAG:
 
     # ------------------------------------------------------------------ online
 
-    def _query_state(
-        self, queries: list[str]
-    ) -> tuple[sp.csr_matrix, list[list[int]], dict[str, float]]:
+    def _query_state(self, queries: list[str]) -> tuple[sp.csr_matrix, dict]:
         """Pré-processamento das consultas (§6): NER paralelo, embeddings do
-        lote e vetores de ligações H (k×(n+m))."""
+        lote e vetores de ligações H (k×(n+m)). Devolve também os tempos e as
+        entidades de consulta casadas no vocabulário do índice."""
         cfg = self.cfg
         timings = {"ner_s": 0.0, "embed_s": 0.0, "links_s": 0.0}
         t0 = time.perf_counter()
@@ -113,7 +113,7 @@ class ZoomRAG:
                     H[i, n + eid] = 1.0
             query_entities.append(ents)
         timings["links_s"] = time.perf_counter() - t0
-        return H.tocsr(), query_entities, timings
+        return H.tocsr(), {**timings, "query_entities": query_entities}
 
     # ---------------------------------------------------------------- retrieve
 
@@ -125,8 +125,8 @@ class ZoomRAG:
         if not queries:
             return []
         cfg = self.cfg
-        H, _, state_timings = self._query_state(queries)
-        n_q = len(queries)
+        H, pre = self._query_state(queries)
+        k = len(queries)
 
         t0 = time.perf_counter()
         _, R = doczoom_batch(self.index.M, self.index.colsum_M, H, cfg.alpha, cfg.num_iters)
@@ -153,10 +153,10 @@ class ZoomRAG:
                 out = [(idx, 0.0) for idx in chunk_global]
             walk_local_s = time.perf_counter() - t0
             timings = {
-                "ner_s": state_timings["ner_s"] / n_q,
-                "embed_s": state_timings["embed_s"] / n_q,
-                "links_s": state_timings["links_s"] / n_q,
-                "global_walk_s": walk_s / n_q,
+                "ner_s": pre["ner_s"] / k,
+                "embed_s": pre["embed_s"] / k,
+                "links_s": pre["links_s"] / k,
+                "global_walk_s": walk_s / k,
                 "local_graph_s": t_gather,
                 "local_walk_s": walk_local_s,
             }
@@ -211,11 +211,14 @@ class ZoomRAG:
             # Títulos: título do doc de cada chunk (§9).
             titles = [self.index.docs[self.index.chunks[c_idx]["doc_idx"]].title for c_idx, _ in r.chunks]
             context = build_context(texts, titles)
-            return generate_answer(self.llm, q, context, self.cfg.answer_model)
+            return generate_answer_raw(self.llm, q, context, self.cfg.answer_model)
 
         with ThreadPoolExecutor(max_workers=self.cfg.llm_max_concurrency) as pool:
-            answers = list(pool.map(gen, list(zip(queries, retrievals))))
-        return [Answer(query=q, answer=a, retrieval=r) for q, a, r in zip(queries, answers, retrievals)]
+            raws = list(pool.map(gen, list(zip(queries, retrievals))))
+        return [
+            Answer(query=q, answer=parse_answer(raw), retrieval=r, raw=raw)
+            for q, raw, r in zip(queries, raws, retrievals)
+        ]
 
 
 def _match_key(key: str) -> str:
