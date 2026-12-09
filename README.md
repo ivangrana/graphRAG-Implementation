@@ -1,8 +1,7 @@
 # ZoomRAG
 
 Implementação em Python de **ZoomRAG: Hierarchical Random-walk Zooming across Multi-scale
-Information Graphs for Fast and Accurate RAG** (Hu et al., Findings of ACL 2026),
-seguindo a especificação completa em [`ZOOMRAG_SPEC.pt-BR.md`](./ZOOMRAG_SPEC.pt-BR.md).
+Information Graphs for Fast and Accurate RAG** (Hu et al., Findings of ACL 2026)
 
 ## Como funciona
 
@@ -30,6 +29,7 @@ propriedade verificada por teste de equivalência contra a versão de consulta �
 ```bash
 uv sync                 # dependências (CPU)
 uv sync --extra gpu     # inclui o extra torch
+uv sync --extra ui      # inclui o extra streamlit
 export OPENROUTER_API_KEY=sk-or-...
 ```
 
@@ -62,7 +62,9 @@ result.docs     # [(doc_idx, score), ...] top-K documentos
 result.chunks   # [(chunk_idx, score), ...] evidência ordenada por relevância
 result.timings  # tempo de cada subetapa (NER, embedding, passeios...)
 
-print(rag.answer("quem escreveu Hamlet?").answer)
+answer = rag.answer("quem escreveu Hamlet?")
+answer.answer  # resposta final (texto após "Answer:")
+answer.raw     # saída integral do modelo, com o raciocínio "Thought:" preservado
 ```
 
 ### Carregar um índice existente
@@ -89,6 +91,17 @@ sem reconstruir o resto do índice (§5.3).
 results = rag.retrieve_batch(queries)  # DocZoom compartilha M entre todo o lote
 answers = rag.answer_batch(queries)
 ```
+
+## Interface Streamlit
+
+```bash
+uv run streamlit run app.py
+```
+
+Páginas: **Consulta** (single e em lote), **Índice** (construir/carregar), **Configuração**,
+**Avaliação** (benchmark e comparação com NaiveRAG) e **Explorar** (corpus/JSONL).
+O modo demonstração roda com os fakes determinísticos de `zoomrag/testing.py` e um índice
+pronto em `data/demo_index/`, sem chave de API. A suíte de testes inclui smoke tests da UI.
 
 ## Configuração
 
@@ -119,6 +132,9 @@ cfg = ZoomRAGConfig(
 )
 ```
 
+O idioma dos chunks é detectado automaticamente (via `pysbd`) a partir do corpus e
+persistido no `config.json` do índice como `chunk_lang`.
+
 Caches em disco (NER e embeddings) tornam a indexação **retomável**: reconstruir o índice
 não paga de novo chamadas já feitas.
 
@@ -131,15 +147,25 @@ uv run python -m zoomrag.eval.run_benchmark \
     --index-dir index/ \
     --limit 1000 \
     --batch-size 64 \
-    --answers        # opcional: também gera respostas (EM/F1)
+    --answers         # opcional: também gera respostas (EM/F1)
+    --compare         # opcional: compara ZoomRAG vs. NaiveRAG (recuperação densa)
+    --out-json out.json   # opcional: salva as métricas em JSON
+    --config cfg.json     # opcional: overrides de ZoomRAGConfig
 ```
 
 Formatos esperados (JSONL):
 - `corpus.jsonl` — `{"id": str, "title": str, "text": str}`
 - `questions.jsonl` — `{"question": str, "answers": [str, ...], "supporting_ids": [str, ...]}`
 
+Um conversor do dataset FAQuAD (pt-BR) gera esses arquivos:
+
+```bash
+uv run python faquad.py   # faquad_train.json -> data/faquad/{corpus,questions}.jsonl
+```
+
 Métricas: EM e F1 por token (normalização SQuAD), recall de evidência e
-RTPQ (média/P95/P99 por consulta).
+RTPQ (média/P95/P99 por consulta). Com `--compare`, imprime ZoomRAG e NaiveRAG lado a lado
+com a diferença por métrica.
 
 ## Testes
 
@@ -154,6 +180,8 @@ A suíte cobre os critérios de aceitação da spec sem chamadas de rede (fakes 
 - §8.5 — forma fechada ≡ iterativa (`atol=1e-8`); saída não negativa; ranking estável
 - Índice: construção, gravação/carga, regra média+3σ, reescala de blocos, acréscimo incremental
 - Pipeline ponta a ponta, ablações e parsing tolerante do NER
+- Métricas: EM/F1, recall de evidência e RTPQ
+- UI: smoke tests do Streamlit (páginas sem exceção, consulta demo ponta a ponta, guarda de código)
 
 ## Estrutura
 
@@ -163,23 +191,18 @@ zoomrag/
   llm.py             # cliente OpenRouter + protocolo LLMClient (§2.2)
   embed.py           # protocolo Embedder + OpenRouterEmbedder (§2.1)
   ner.py             # NER via LLM, prompt da Fig. 6 (§11.1)
-  chunking.py        # documento -> chunks de sentença
+  chunking.py        # documento -> chunks de sentença (idioma auto-detectado)
   index.py           # construção/gravação/carga/acréscimo do índice (§5)
   graph_utils.py     # esparsificação, reescala de blocos, colnorm (§3.1–3.2)
   doczoom.py         # passeio grosso: single + batch (§7)
   chunkzoom.py       # grafo local + passeio fino (§8)
-  generate.py        # prompt de resposta CoT, Fig. 7 (§9)
+  generate.py        # prompt de resposta CoT, Fig. 7 (§9); saída raw e parsing
   pipeline.py        # ZoomRAG.query / query_batch / answer (§10)
+  naiverag.py        # baseline NaiveRAG (recuperação densa, §12)
+  testing.py         # fakes determinísticos (testes + modo demo da UI)
   eval/              # EM/F1, recall, RTPQ, run_benchmark (§12)
+app.py               # entrypoint da UI Streamlit
+streamlit_app/       # páginas, componentes e serviços da UI
+faquad.py            # conversor FAQuAD -> corpus/questions JSONL
 tests/
 ```
-
-## Notas de fidelidade à spec
-
-- Decisões marcadas como **[DECISÃO]** na spec (σ, ω, reescala de blocos, matching exato
-  de entidades, etc.) foram implementadas conforme a escolha documentada nela.
-- Além dos arquivos listados na §5.2, o índice persiste `A_dd.npz`, `A_ed.npz` e
-  `entity_surfaces.json` — necessários para o acréscimo incremental da §5.3.
-- O backend GPU (torch) está disponível como extra, mas o caminho de produção testado é CPU.
-- Números alvo da Tabela 1 (66,70/74,33 em 2Wiki etc.) valem para GPT-4o-mini + Jina v3;
-  com embeddings do OpenRouter servem só como referência aproximada.
