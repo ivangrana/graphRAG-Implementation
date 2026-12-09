@@ -7,5 +7,5 @@ __pycache__/
 index/
 *.egg-info/
 data/
-index_faquad/
+index*/
 .streamlit/secrets.toml
